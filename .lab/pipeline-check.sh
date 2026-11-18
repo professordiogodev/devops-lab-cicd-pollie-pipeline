@@ -53,7 +53,7 @@ sys.exit(0 if any(r["conclusion"]=="success" and r["created_at"]>first for r in 
 check "a pull request went red and a later one went green (the gate caught a bad change)" pr_evidence
 
 echo "== The image =="
-pkg_tags() { gh api "users/$OWNER_LC/packages/container/$NAME_LC/versions?per_page=100" --jq '.[].metadata.container.tags[]' 2>/dev/null; }
+pkg_tags() { gh api "users/$OWNER_LC/packages/container/$NAME_LC/versions?per_page=100" --jq '.[].metadata.container.tags[]' 2>/dev/null | grep -E '^[A-Za-z0-9_.-]+$'; }
 tags=$(pkg_tags)
 if [ -z "$tags" ] && grep -qE '^TEARDOWN VERIFIED \(' SUBMISSION.md 2>/dev/null; then
   echo "PASS  the package is gone, as it should be after the tear down (your SUBMISSION.md has the proof)"; pass=$((pass+1)); total=$((total+1))

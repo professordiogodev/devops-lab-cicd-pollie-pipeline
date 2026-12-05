@@ -52,6 +52,37 @@ Create `.github/workflows/ci.yml`:
 - It must run on **pushes to `main`** and on **every pull request**.
 - Job `lint` on `ubuntu-latest`: check out the code, set up Python 3.12 **with the pip cache**, install `requirements-dev.txt`, run `make lint`.
 
+<details>
+<summary>Show the shape of a workflow file and the lint job</summary>
+
+A workflow is YAML (spaces only, two per level). `on:` says when it runs, `jobs:` holds one entry per job, and each job lists `steps:`. `uses:` runs somebody else's action, `run:` runs a shell command:
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read                 # the least privilege for every job; jobs ask for more only if they need it
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip             # restores pip's download cache between runs
+      - run: pip install -r requirements-dev.txt
+      - run: make lint
+```
+
+</details>
+
 Work on a branch, as a team would:
 
 ```bash
@@ -76,6 +107,40 @@ Add a job `test` that:
 2. sets `DATABASE_URL` and `REDIS_URL` for the job (on the runner the services are on `localhost`, ports published);
 3. runs `make test` (unit tests with a **coverage gate**: below 80% the command fails) and then `make test-integration`.
 
+<details>
+<summary>Show how service containers are declared</summary>
+
+`services:` sits inside the job, next to `steps:`. Each service is a container that GitHub starts before the steps and, with the health options, waits for. On the runner they are reachable on `localhost` at the published port:
+
+```yaml
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pollie
+          POSTGRES_PASSWORD: devpass
+          POSTGRES_DB: pollie
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U pollie -d pollie"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://pollie:devpass@localhost:5432/pollie
+      REDIS_URL: redis://localhost:6379
+    steps:
+      # checkout, setup-python and install (as in lint), then make test and make test-integration
+```
+
+</details>
+
 Push it. If the test job fails at the very first request, think about what a health check is for.
 
 > **Think** Why is "the container started" not the same as "the database accepts connections"? You saw this in the Compose lab. Where is the same idea here?
@@ -94,6 +159,35 @@ Add a job `build` that runs **after lint and test** (`needs:`) and builds the im
 - Pass the commit SHA as the build argument `APP_VERSION`.
 - Use the **GitHub Actions cache** for layers (`cache-from: type=gha`, `cache-to: type=gha,mode=max`), so that unchanged layers are not rebuilt.
 - Do **not** push anything. Write the image to a tarball (`outputs: type=docker,dest=/tmp/pollie-image.tar`) and upload that file as a workflow **artifact** (`actions/upload-artifact`, `retention-days: 1`).
+
+<details>
+<summary>Show the steps of the build job</summary>
+
+```yaml
+  build:
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          build-args: APP_VERSION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          outputs: type=docker,dest=/tmp/pollie-image.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pollie-image
+          path: /tmp/pollie-image.tar
+          retention-days: 1
+```
+
+The `scan` job starts with `actions/download-artifact@v4` (same `name`, `path: /tmp`), and `publish` does the same before it loads the tarball and pushes it.
+
+</details>
 
 Push, run the pipeline twice, and compare the duration of `build` between the first and the second run.
 

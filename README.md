@@ -10,7 +10,7 @@
 
 1. **Fork** this repository to your own GitHub account (button at the top right).
 2. Clone **your fork** in your Ubuntu environment (WSL on Windows, your OrbStack machine on Mac).
-3. Read the lab below (the same text is in [`LAB.md`](LAB.md)) and follow the mission.
+3. Read the lab below (the same text is in [`LAB.md`](LAB.md)) and follow the mission. A word in angle brackets in a command, like `<handle>` or `<id>`, is a placeholder: replace it, brackets included, with your own value.
 4. Answer the questions in [`SUBMISSION.md`](SUBMISSION.md). Where a question asks for output, paste it in a code block. No screenshots needed.
 5. Commit and push. Open the **Actions** tab of your fork (click *I understand my workflows, go ahead and enable them* the first time). The **Lab check** shows what is still missing.
 6. When the check is green, **submit the URL of your fork** in the course platform.
@@ -22,7 +22,7 @@
 
 ## 🎬 The situation
 
-<p align="center"><img src="assets/gifs/situation.gif" width="300" alt="A change passing lint, test, build and scan stages before main"></p>
+<p align="center"><img src="assets/gifs/situation.gif?v=a2e75135" width="300" alt="A change passing lint, test, build and scan stages before main"></p>
 
 ```text
 BLAMELESS POSTMORTEM - "Two hours without votes"
@@ -70,12 +70,43 @@ Run the checks yourself once (optional, needs Python 3.12): `pip install -r requ
 
 ## Part 1 - The first job: lint
 
-<p align="center"><img src="assets/gifs/recon.gif" width="640" alt="Terminal: a fork with no workflow, so verify fails every check, from the missing file to the missing image"></p>
+<p align="center"><img src="assets/gifs/recon.gif?v=6d135b51" width="640" alt="Terminal: a fork with no workflow, so verify fails every check, from the missing file to the missing image"></p>
 
 Create `.github/workflows/ci.yml`:
 
 - It must run on **pushes to `main`** and on **every pull request**.
 - Job `lint` on `ubuntu-latest`: check out the code, set up Python 3.12 **with the pip cache**, install `requirements-dev.txt`, run `make lint`.
+
+<details>
+<summary>Show the shape of a workflow file and the lint job</summary>
+
+A workflow is YAML (spaces only, two per level). `on:` says when it runs, `jobs:` holds one entry per job, and each job lists `steps:`. `uses:` runs somebody else's action, `run:` runs a shell command:
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read                 # the least privilege for every job; jobs ask for more only if they need it
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip             # restores pip's download cache between runs
+      - run: pip install -r requirements-dev.txt
+      - run: make lint
+```
+
+</details>
 
 Work on a branch, as a team would:
 
@@ -102,6 +133,40 @@ Add a job `test` that:
 2. sets `DATABASE_URL` and `REDIS_URL` for the job (on the runner the services are on `localhost`, ports published);
 3. runs `make test` (unit tests with a **coverage gate**: below 80% the command fails) and then `make test-integration`.
 
+<details>
+<summary>Show how service containers are declared</summary>
+
+`services:` sits inside the job, next to `steps:`. Each service is a container that GitHub starts before the steps and, with the health options, waits for. On the runner they are reachable on `localhost` at the published port:
+
+```yaml
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pollie
+          POSTGRES_PASSWORD: devpass
+          POSTGRES_DB: pollie
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U pollie -d pollie"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://pollie:devpass@localhost:5432/pollie
+      REDIS_URL: redis://localhost:6379
+    steps:
+      # checkout, setup-python and install (as in lint), then make test and make test-integration
+```
+
+</details>
+
 Push it. If the test job fails at the very first request, think about what a health check is for.
 
 > [!NOTE]
@@ -122,6 +187,35 @@ Add a job `build` that runs **after lint and test** (`needs:`) and builds the im
 - Pass the commit SHA as the build argument `APP_VERSION`.
 - Use the **GitHub Actions cache** for layers (`cache-from: type=gha`, `cache-to: type=gha,mode=max`), so that unchanged layers are not rebuilt.
 - Do **not** push anything. Write the image to a tarball (`outputs: type=docker,dest=/tmp/pollie-image.tar`) and upload that file as a workflow **artifact** (`actions/upload-artifact`, `retention-days: 1`).
+
+<details>
+<summary>Show the steps of the build job</summary>
+
+```yaml
+  build:
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          build-args: APP_VERSION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          outputs: type=docker,dest=/tmp/pollie-image.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pollie-image
+          path: /tmp/pollie-image.tar
+          retention-days: 1
+```
+
+The `scan` job starts with `actions/download-artifact@v4` (same `name`, `path: /tmp`), and `publish` does the same before it loads the tarball and pushes it.
+
+</details>
 
 Push, run the pipeline twice, and compare the duration of `build` between the first and the second run.
 
@@ -216,7 +310,7 @@ Which user does the container run as? Which version label is inside? Compare the
 
 ## Part 8 - Prove it
 
-<p align="center"><img src="assets/gifs/verify.gif" width="640" alt="Terminal: the checker passes 17 of 17 with a green run on main, a pull request that went red then green, and an image tagged with the commit SHA and latest"></p>
+<p align="center"><img src="assets/gifs/verify.gif?v=26960e70" width="640" alt="Terminal: the checker passes 17 of 17 with a green run on main, a pull request that went red then green, and an image tagged with the commit SHA and latest"></p>
 
 ```bash
 ./verify.sh
@@ -239,7 +333,7 @@ It looks at your workflow file and at what GitHub recorded: a green run on `main
 <!-- teardown:start (generated by labs.py, do not edit) -->
 ## Tear down (mandatory)
 
-<p align="center"><img src="assets/gifs/teardown.gif" width="640" alt="Terminal: teardown deletes the package and artifacts and disables the workflow, then verify-teardown prints TEARDOWN VERIFIED 3 of 3"></p>
+<p align="center"><img src="assets/gifs/teardown.gif?v=f5394bd7" width="640" alt="Terminal: teardown deletes the package and artifacts and disables the workflow, then verify-teardown prints TEARDOWN VERIFIED 3 of 3"></p>
 
 Resources left behind cost money, keep doors open and pollute the next lab. Removing what you created is part of the job, so it is part of the submission: **you must prove it is gone**.
 
